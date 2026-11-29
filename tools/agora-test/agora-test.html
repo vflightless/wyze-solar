@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Solar Cam Agora Test</title>
+<style>
+  :root { --bg:#f6f7f9; --fg:#1b1f24; --muted:#5b6470; --card:#fff; --line:#d8dde3; --ok:#1a7f37; --err:#c4314b; --accent:#2f6fde; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#111418; --fg:#e6e9ed; --muted:#9aa4af; --card:#1a1f25; --line:#2c333b; --ok:#3fb950; --err:#f47067; --accent:#6ea2ff; } }
+  * { box-sizing: border-box; }
+  body { margin:0; padding:16px; background:var(--bg); color:var(--fg); font:14px/1.45 system-ui, sans-serif; }
+  main { max-width:960px; margin:0 auto; display:grid; gap:12px; }
+  h1 { font-size:18px; margin:0; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+  button { font:inherit; padding:8px 14px; border-radius:6px; border:1px solid var(--line); background:var(--card); color:var(--fg); cursor:pointer; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  button:disabled { opacity:.5; cursor:default; }
+  select { font:inherit; padding:7px; border-radius:6px; border:1px solid var(--line); background:var(--card); color:var(--fg); }
+  #video { width:100%; aspect-ratio:16/9; background:#000; border-radius:8px; overflow:hidden; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(140px, 1fr)); gap:8px; }
+  .stat { background:var(--card); border:1px solid var(--line); border-radius:6px; padding:8px; }
+  .stat b { display:block; font-size:12px; color:var(--muted); font-weight:500; }
+  .stat span { font-variant-numeric: tabular-nums; }
+  pre { background:var(--card); border:1px solid var(--line); border-radius:6px; padding:10px; margin:0; max-height:320px; overflow:auto; font:12px/1.4 ui-monospace, monospace; white-space:pre-wrap; }
+  .ok { color:var(--ok); } .err { color:var(--err); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Solar Cam Pan: Agora live-view test</h1>
+  <div class="row">
+    <button id="start" class="primary">Wake + connect</button>
+    <button id="stop" disabled>Leave</button>
+    <label>Client mode
+      <select id="mode"><option value="rtc">rtc</option><option value="live">live (audience)</option></select>
+    </label>
+    <label>Resolution param
+      <select id="res"><option>1</option><option selected>2</option><option>3</option><option>4</option><option>0</option></select>
+    </label>
+    <label><input type="checkbox" id="audio"> audio</label>
+  </div>
+  <div class="row">
+    <label>Remote stream
+      <select id="stype"><option value="0">0 high</option><option value="1">1 low</option><option value="4">4</option><option value="5">5</option><option value="6">6</option><option value="7">7</option><option value="8">8</option><option value="9">9</option></select>
+    </label>
+    <button id="applyStype" disabled>Apply stream type</button>
+    <label><input type="checkbox" id="dsenc"> encrypt data stream</label>
+    <label><input type="checkbox" id="hexdump" checked> log data messages</label>
+  </div>
+  <div class="row">
+    <input id="cmd" style="flex:1;min-width:280px;font:12px ui-monospace,monospace;padding:8px;border-radius:6px;border:1px solid var(--line);background:var(--card);color:var(--fg)"
+      value='{"cmd":"set_property","tid":$TID,"props":{"camera::resolution":"2k"},"ts":$TS}'>
+    <button id="send" disabled>Send command</button>
+  </div>
+  <div class="row" id="presets">
+    <button data-p='{"camera::resolution":"2k"}'>2K</button>
+    <button data-p='{"camera::resolution":"360p"}'>360p</button>
+    <button data-p='{"camera::resolution":"auto"}'>Auto</button>
+    <button data-a="left">◀</button><button data-a="up">▲</button><button data-a="down">▼</button><button data-a="right">▶</button>
+    <button data-p='{"camera-pnt::360scan":true}'>360° scan</button>
+  </div>
+  <div class="row" style="font-size:12px;color:var(--muted)">$TID and $TS are filled in automatically. Replies from the camera (uid=1) show up as DATA lines.</div>
+  <div id="video"></div>
+  <div class="grid" id="stats"></div>
+  <pre id="log"></pre>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/agora-rtc-sdk-ng@4.24.0/AgoraRTC_N-production.js"></script>
+<script>
+const MODES = {1:"aes-128-xts",2:"aes-128-ecb",3:"aes-256-xts",4:"sm4-128-ecb",5:"aes-128-gcm",6:"aes-256-gcm",7:"aes-128-gcm2",8:"aes-256-gcm2"};
+const $ = id => document.getElementById(id);
+let client, t0, statsTimer;
+const log = (msg, cls) => {
+  const ms = t0 ? `+${String(Math.round(performance.now() - t0)).padStart(6)}ms ` : "";
+  const line = document.createElement("div"); line.textContent = ms + msg; if (cls) line.className = cls;
+  $("log").appendChild(line); $("log").scrollTop = 1e9; console.log(ms + msg);
+};
+const setStats = s => { $("stats").innerHTML = Object.entries(s).map(([k,v]) => `<div class="stat"><b>${k}</b><span>${v}</span></div>`).join(""); };
+
+AgoraRTC.setLogLevel(2);
+
+$("start").onclick = async () => {
+  $("start").disabled = true; $("log").textContent = ""; t0 = performance.now();
+  try {
+    log("requesting fresh credentials (get-streams → wakeup → create-connection)…");
+    const r = await fetch("/agora.json?res=" + $("res").value, {cache: "no-store"});
+    const p = await r.json();
+    if (!r.ok) throw new Error(p.error || r.status);
+    log(`credentials ok (server-side lake took ${p._lake_ms}ms). channel=${p.channel} uid=${p.uid} device_uid=${p.device_uid} enc=${p.encryption_mode} p2p_mode=${p.p2p_mode}`, "ok");
+
+    const mode = $("mode").value;
+    client = AgoraRTC.createClient({mode, codec: "h264"});
+    if (mode === "live") await client.setClientRole("audience");
+    const salt = Uint8Array.from(atob(p.encryption_salt), c => c.charCodeAt(0));
+    const encMode = MODES[p.encryption_mode];
+    if (!encMode) throw new Error("unknown encryption_mode " + p.encryption_mode);
+    client.setEncryptionConfig(encMode, p.encryption_key, salt, $("dsenc").checked);
+    log(`encryption ${encMode}, key ${p.encryption_key.length} chars, salt ${salt.length} bytes, data stream enc=${$("dsenc").checked}`);
+
+    client.on("stream-type-changed", (uid, t) => log(`stream type for uid=${uid} changed → ${t}`, "ok"));
+    client.on("stream-fallback", (uid, isFallback) => log(`stream fallback uid=${uid}: ${isFallback}`));
+    client.on("user-info-updated", (uid, msg) => log(`user-info uid=${uid}: ${msg}`));
+    client.on("stream-message", (uid, payload) => {
+      if (!$("hexdump").checked) return;
+      const printable = payload.every(b => (b >= 32 && b < 127) || b === 9 || b === 10 || b === 13);
+      if (printable) return log(`DATA uid=${uid} len=${payload.length}: ${new TextDecoder().decode(payload)}`);
+      const hex = Array.from(payload, b => b.toString(16).padStart(2, "0")).join(" ");
+      log(`DATA uid=${uid} len=${payload.length} (binary)\n    hex: ${hex}`);
+    });
+
+    client.on("connection-state-change", (cur, prev, reason) => log(`connection ${prev} → ${cur}${reason ? " (" + reason + ")" : ""}`));
+    client.on("user-joined", u => log(`remote user joined uid=${u.uid}`, "ok"));
+    client.on("user-left", (u, reason) => log(`remote user left uid=${u.uid} (${reason})`, "err"));
+    client.on("crypt-error", () => log("CRYPT ERROR: encryption key/salt/mode mismatch", "err"));
+    client.on("exception", e => log(`exception ${e.code}: ${e.msg}`, "err"));
+    client.on("user-published", async (user, mediaType) => {
+      log(`remote uid=${user.uid} published ${mediaType}`);
+      if (mediaType === "audio" && !$("audio").checked) return;
+      await client.subscribe(user, mediaType);
+      log(`subscribed ${mediaType}`, "ok");
+      if (mediaType === "video") {
+        try {
+          await client.setRemoteVideoStreamType(user.uid, Number($("stype").value));
+          log(`requested remote stream type ${$("stype").value}`);
+        } catch (e) { log(`setRemoteVideoStreamType failed: ${e.message || e}`, "err"); }
+        $("applyStype").disabled = false;
+        user.videoTrack.on("first-frame-decoded", () => log("FIRST VIDEO FRAME decoded", "ok"));
+        user.videoTrack.on("video-state-changed", s => log(`video state → ${s}`));
+        user.videoTrack.play($("video"), {fit: "contain"});
+      } else user.audioTrack.play();
+    });
+
+    await client.join(p.app_id, p.channel, p.rtc_token, p.uid);
+    log("joined channel", "ok");
+    $("stop").disabled = false;
+    $("send").disabled = false;
+
+    statsTimer = setInterval(() => {
+      const v = client.getRemoteVideoStats(), a = client.getRemoteAudioStats();
+      const uid = Object.keys(v)[0];
+      if (!uid) return setStats({waiting: "no remote video yet"});
+      const s = v[uid], au = a[uid] || {};
+      setStats({
+        "camera uid": uid, codec: s.codecType || "?",
+        resolution: `${s.receiveResolutionWidth}×${s.receiveResolutionHeight}`,
+        "fps (recv/render)": `${s.receiveFrameRate ?? "?"} / ${s.renderFrameRate ?? "?"}`,
+        "video kbps": Math.round((s.receiveBitrate || 0) / 1000),
+        "e2e delay": `${s.end2EndDelay ?? "?"} ms`, "packet loss": `${s.packetLossRate ?? "?"}%`,
+        "audio codec": au.codecType || "—", "frozen": `${s.totalFreezeTime ?? 0}s`,
+      });
+    }, 2000);
+  } catch (e) {
+    log("FAILED: " + (e && e.message || e), "err"); $("start").disabled = false;
+  }
+};
+
+$("applyStype").onclick = async () => {
+  const uid = client && client.remoteUsers.find(u => u.hasVideo)?.uid;
+  if (uid === undefined) return log("no remote video user yet", "err");
+  try { await client.setRemoteVideoStreamType(uid, Number($("stype").value)); log(`requested remote stream type ${$("stype").value} for uid=${uid}`); }
+  catch (e) { log(`setRemoteVideoStreamType failed: ${e.message || e}`, "err"); }
+};
+
+document.querySelectorAll("#presets button").forEach(b => b.onclick = () => {
+  $("cmd").value = b.dataset.p
+    ? `{"cmd":"set_property","tid":$TID,"props":${b.dataset.p},"ts":$TS}`
+    : `{"cmd":"run_action","tid":$TID,"action":"camera-position::move-position","params":{"direction":"${b.dataset.a}","step":1},"ts":$TS}`;
+  $("send").click();
+});
+
+$("send").onclick = async () => {
+  if (!client || $("send").disabled) return log("connect first", "err");
+  const tid = Math.floor(10000 + Math.random() * 89999);
+  const text = $("cmd").value.replace("$TID", tid).replace("$TS", Date.now());
+  try { JSON.parse(text); } catch (e) { return log("not valid JSON: " + e.message, "err"); }
+  try {
+    await client.sendStreamMessage(new TextEncoder().encode(text), true);
+    log(`SENT: ${text}`, "ok");
+  } catch (e) { log(`sendStreamMessage failed: ${e.message || e}`, "err"); }
+};
+
+$("stop").onclick = async () => {
+  clearInterval(statsTimer);
+  $("send").disabled = true; $("applyStype").disabled = true;
+  if (client) await client.leave();
+  log("left channel"); $("stop").disabled = true; $("start").disabled = false;
+};
+</script>
+</body>
+</html>

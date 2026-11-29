@@ -1,0 +1,35 @@
+# MediaMTX config for the Solar Cam Pan bridge. RTSP only, localhost only.
+#   Live:      rtsp://127.0.0.1:8554/solar      (wakes the camera, on demand)
+#   Snapshot:  http://127.0.0.1:8767/snapshot.jpg  (never wakes the camera)
+#   Status:    http://127.0.0.1:8767/status
+logLevel: info
+
+api: no
+metrics: no
+pprof: no
+playback: no
+rtmp: no
+hls: no
+webrtc: no
+srt: no
+
+rtsp: yes
+protocols: [tcp]
+rtspAddress: 127.0.0.1:8554
+
+paths:
+  solar:
+    # Wake the camera + start the bridge when the first viewer connects.
+    runOnDemand: python -u /app/bridge.py
+    # Don't auto-restart: a session that ended (max length, camera left, wake budget)
+    # stays ended until a viewer asks again.
+    runOnDemandRestart: no
+    # Cold wake -> 2K keyframe can take ~5-8 s.
+    runOnDemandStartTimeout: 25s
+    # Let the camera sleep 15 s after the last viewer leaves.
+    runOnDemandCloseAfter: 15s
+
+  # Not a stream - just a convenient always-on supervisor for the snapshot service.
+  snapshot-service:
+    runOnInit: python -u /app/snapshot_server.py
+    runOnInitRestart: yes

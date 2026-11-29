@@ -1,0 +1,35 @@
+# Solar Cam Pan -> RTSP bridge.   cd bridge && docker compose up -d --build
+# Stream (localhost only): rtsp://127.0.0.1:8554/solar   Control (while streaming): http://127.0.0.1:8766
+name: wyze-solar               # compose project (volume: wyze-solar_snapshots)
+services:
+  wyze-solar:
+    build:
+      context: ..
+      dockerfile: bridge/Dockerfile
+    image: wyze-solar
+    container_name: wyze-solar
+    restart: unless-stopped
+    stop_grace_period: 30s        # let a live session leave the channel + log its end
+    network_mode: host            # Scrypted (also host network) reaches 127.0.0.1:8554
+    env_file: ../.env             # WYZE_* credentials + camera id
+    environment:
+      BRIDGE_RESOLUTION: 2k       # 2k | 360p | auto
+      BRIDGE_HW: vaapi            # vaapi | sw | copy (copy = pass H.265 through untouched)
+      BRIDGE_QP: "26"             # lower = better quality / more bits
+      # Battery guardrails
+      BRIDGE_MAX_SESSION: "600"         # hard cap per live session (s)
+      BRIDGE_MAX_WAKES_PER_HOUR: "12"   # refuse further wakes beyond this
+      BRIDGE_MIN_WAKE_GAP: "20"         # min seconds between wakes
+      BRIDGE_MAX_LIVE_PER_HOUR: "900"   # refuse new sessions after 15 min live in the last hour
+      SNAPSHOT_CLOUD_TTL: "300"         # how often (s) to check Wyze for a new cloud thumbnail
+    devices:
+      - /dev/dri:/dev/dri
+    volumes:
+      - ../wyze-session:/data/wyze-session
+      - snapshots:/tmp/snap          # last-session frame + wake log survive restarts
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+volumes:
+  snapshots:

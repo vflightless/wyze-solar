@@ -1,0 +1,6 @@
+# Files that must never be published: credentials, live tokens, and local runtime output.
+# TODO(human): list the patterns for the new layout (see the Learn by Doing note)
+# .gitignore
+.env
+.dockerignore
+wyze-session*
